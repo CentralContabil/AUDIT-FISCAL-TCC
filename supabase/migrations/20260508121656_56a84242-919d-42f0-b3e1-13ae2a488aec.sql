@@ -1,0 +1,5 @@
+GRANT USAGE ON SCHEMA audit_fiscal TO authenticated, anon;
+GRANT SELECT ON ALL TABLES IN SCHEMA audit_fiscal TO authenticated;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit_fiscal TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA audit_fiscal GRANT SELECT ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA audit_fiscal GRANT EXECUTE ON FUNCTIONS TO authenticated;

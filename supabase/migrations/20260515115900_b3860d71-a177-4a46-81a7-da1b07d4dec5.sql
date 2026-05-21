@@ -1,0 +1,1 @@
+SELECT audit_fiscal.delete_job_cascade('9e7a32a7-24ac-4605-8724-6bd861d6aae3'::uuid);
