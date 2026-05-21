@@ -147,26 +147,6 @@ export async function fetchSpedSemXml(jobId: string): Promise<SpedSemXml[]> {
   return (data ?? []) as SpedSemXml[];
 }
 
-export interface ProcessJobResult {
-  ok: boolean;
-  job_id: string;
-  duration_ms?: number;
-  total_findings?: number;
-  all_validations?: Record<string, unknown>;
-  sprint1?: Record<string, unknown>;
-  error?: string;
-}
-
-export async function runProcessJob(
-  jobId: string,
-): Promise<ProcessJobResult> {
-  const { data, error } = await supabase.rpc("process_job" as never, {
-    p_job_id: jobId,
-  } as never);
-  if (error) throw error;
-  return data as unknown as ProcessJobResult;
-}
-
 export interface CleanupStorageResult {
   ok: boolean;
   mode?: "single" | "orphans";

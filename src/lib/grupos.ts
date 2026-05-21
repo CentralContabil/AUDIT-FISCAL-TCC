@@ -116,12 +116,6 @@ export const GRUPOS: GrupoDef[] = [
   },
 ];
 
-export function getGrupo(id: GrupoId): GrupoDef {
-  const g = GRUPOS.find((x) => x.id === id);
-  if (!g) throw new Error(`Grupo desconhecido: ${id}`);
-  return g;
-}
-
 // Classifica um finding em um grupo, combinando categoria + registro + campo.
 // Mapping baseado nas funções fn_validate_, detect_ e fn_recalculate_ do banco.
 export function grupoDoFinding(
@@ -170,17 +164,3 @@ export function grupoDoFinding(
   // Fallback: cai em Operações (categoria "outros" muitas vezes vem de V15/V18 sobre XMLs)
   return "operacoes";
 }
-
-/** Lista de categorias que pertencem a um grupo — usado para queries diretas */
-export const CATEGORIAS_POR_GRUPO: Record<GrupoId, string[]> = {
-  visao_geral: [],
-  apuracao_icms: ["valor", "apuracao_divergente", "apuracao_ausente"],
-  cancelamentos: ["cancelamento_irregular"],
-  omissoes: ["omissao", "xml_nao_escriturado", "documento_ausente"],
-  cadastros: ["ncm", "outros"], // outros + registro=0150 também cai aqui via grupoDoFinding
-  operacoes: ["cfop", "cst", "aliquota", "st", "suspensao", "diferimento"],
-  creditos: ["credito_simples_divergente", "credito_uso_consumo", "credito_sn_revisao", "credito_indevido"],
-  eventos: ["cce", "manifestacao", "evento"],
-  analiticas: [],
-  relatorio: [],
-};
