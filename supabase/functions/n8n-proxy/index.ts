@@ -1,33 +1,321 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
-const N8N_URL = "https://marcelomunhao.app.n8n.cloud/webhook/audit-fiscal-tools";
+// ============================================================================
+// n8n-proxy v11
+// ----------------------------------------------------------------------------
+// Front chama com { action, job_id } (interface simples).
+// Edge traduz pro formato tool-call que o workflow n8n espera:
+//   { function_name, args: {...}, tool_call_id }
+//
+// MUDANÇA v10→v11: o dispatch agora é HÍBRIDO.
+//
+// Problema da v10: aguardar o n8n responder completamente (até 10s) sempre
+// estoura porque o workflow leva 1-15min para processar (ingestão + validações).
+// Resultado: 504 em todas as chamadas, mesmo quando o pipeline funcionou.
+//
+// Problema da v8/v9: fire-and-forget puro com EdgeRuntime.waitUntil cortava
+// o fetch antes dele chegar ao n8n (isolate reciclado). Disparos perdidos.
+//
+// Solução v11: Promise.race entre o fetch e um delay curto (DISPATCH_PEEK_MS,
+// default 2500ms). Janela suficiente pra:
+//   - completar handshake TCP + envio do POST + receber resposta do webhook
+//   - capturar erros imediatos: 404 (workflow despublicado), 401, network fail
+//
+// Comportamento:
+//   - n8n responde 2xx em <2.5s          → 202 dispatched:true + n8n_status
+//   - n8n responde 4xx/5xx em <2.5s      → 502 dispatched:false + n8n_status (preserva v10)
+//   - fetch lança exception em <2.5s     → 502 dispatched:false (network failure)
+//   - n8n ainda processando em 2.5s      → 202 dispatched:true (assumido OK)
+//     fetch continua via EdgeRuntime.waitUntil em background; se falhar depois
+//     dos 2.5s, fica registrado nos logs como n8n_late_error
+//
+// O caller (Lovable) deve polar `audit_fiscal.jobs.status` como fonte de
+// verdade pro resultado final — a Edge é só o gateway de despacho.
+//
+// Hard-cap absoluto via DISPATCH_HARD_TIMEOUT_MS (default 60s) só pra evitar
+// que o waitUntil pendure pra sempre em caso de problema de rede.
+//
+// Auth: Authorization: Bearer <jwt do supabase> obrigatório (verify_jwt=true).
+// Env vars:
+//   - N8N_WEBHOOK_URL (obrigatória): URL do webhook do n8n.
+//   - ALLOWED_ORIGIN (opcional): CORS origin permitido. Default: "*".
+//   - DISPATCH_PEEK_MS (opcional): janela síncrona pra capturar erros
+//     imediatos. Default: 2500ms.
+//   - DISPATCH_HARD_TIMEOUT_MS (opcional): timeout absoluto do fetch em
+//     background. Default: 60000ms.
+// ============================================================================
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+const N8N_URL = Deno.env.get("N8N_WEBHOOK_URL") ?? "";
+const ALLOWED_ORIGIN = Deno.env.get("ALLOWED_ORIGIN") ?? "*";
+const PEEK_MS = Number(Deno.env.get("DISPATCH_PEEK_MS") ?? "2500");
+const HARD_TIMEOUT_MS = Number(
+  Deno.env.get("DISPATCH_HARD_TIMEOUT_MS") ?? "60000",
+);
+
+// Mapeia o `action` que o front manda → o `function_name` que o n8n espera.
+const ACTION_TO_FUNCTION: Record<string, string> = {
+  process_job: "process_job",
+  reprocess_job: "reprocess_job",
 };
 
-serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: corsHeaders });
-  }
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const corsHeaders: Record<string, string> = {
+  "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Max-Age": "86400",
+};
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+// Extrai o sub do JWT (sem validar assinatura — borda já validou).
+function extractUserId(authHeader: string | null): string | null {
+  if (!authHeader) return null;
   try {
-    const body = await req.json();
+    const token = authHeader.replace(/^Bearer\s+/i, "");
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    return typeof payload.sub === "string" ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
+// Resultado do fetch encapsulado pra poder ser passado pelo Promise.race.
+type FetchOutcome =
+  | { kind: "response"; status: number; ok: boolean; text: string }
+  | { kind: "exception"; message: string };
+
+async function dispatchToN8n(
+  payload: unknown,
+  ctrl: AbortController,
+): Promise<FetchOutcome> {
+  try {
     const r = await fetch(N8N_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
     });
-    const data = await r.json().catch(() => ({}));
-    return new Response(JSON.stringify(data), {
-      status: r.status,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    const text = await r.text().catch(() => "");
+    return { kind: "response", status: r.status, ok: r.ok, text };
   } catch (e) {
-    return new Response(JSON.stringify({ ok: false, error: String(e) }), {
-      status: 502,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    return {
+      kind: "exception",
+      message: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+  if (req.method !== "POST") {
+    return json(405, { ok: false, error: "Method not allowed" });
+  }
+  if (!N8N_URL) {
+    return json(500, {
+      ok: false,
+      error: "N8N_WEBHOOK_URL não configurada no projeto",
     });
   }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return json(400, { ok: false, error: "Body deve ser JSON válido" });
+  }
+
+  const action = body?.action as string | undefined;
+  const job_id = body?.job_id as string | undefined;
+
+  const allowedActions = Object.keys(ACTION_TO_FUNCTION);
+  if (!action || !allowedActions.includes(action)) {
+    return json(400, {
+      ok: false,
+      error: `action inválida. Permitidas: ${allowedActions.join(", ")}`,
+    });
+  }
+  if (typeof job_id !== "string" || !UUID_RE.test(job_id)) {
+    return json(400, { ok: false, error: "job_id deve ser UUID válido" });
+  }
+
+  const userId = extractUserId(req.headers.get("Authorization"));
+  const requestedAt = new Date().toISOString();
+  const toolCallId = crypto.randomUUID();
+  const functionName = ACTION_TO_FUNCTION[action];
+
+  // Payload no formato que o node "Extract Function Call" do n8n espera.
+  const upstreamPayload = {
+    function_name: functionName,
+    args: {
+      job_id,
+      requested_by: userId,
+      requested_at: requestedAt,
+    },
+    tool_call_id: toolCallId,
+  };
+
+  // Hard-timeout absoluto do fetch (vale tanto pra peek quanto pra background)
+  const ctrl = new AbortController();
+  const hardTimer = setTimeout(() => ctrl.abort(), HARD_TIMEOUT_MS);
+
+  // Dispara o fetch (ainda não awaited)
+  const fetchPromise = dispatchToN8n(upstreamPayload, ctrl);
+
+  // Peek: corre o fetch contra um delay curto. Quem chegar primeiro vence.
+  const peekTimer = new Promise<"peek_expired">((resolve) =>
+    setTimeout(() => resolve("peek_expired"), PEEK_MS),
+  );
+
+  const winner = await Promise.race([fetchPromise, peekTimer]);
+
+  // Caso 1: fetch ganhou a corrida (n8n respondeu em <PEEK_MS)
+  if (typeof winner !== "string") {
+    clearTimeout(hardTimer);
+
+    if (winner.kind === "exception") {
+      console.error(
+        JSON.stringify({
+          event: "n8n_exception",
+          error: winner.message,
+          function_name: functionName,
+          job_id,
+          tool_call_id: toolCallId,
+          user: userId,
+        }),
+      );
+      return json(502, {
+        ok: false,
+        dispatched: false,
+        action,
+        function_name: functionName,
+        job_id,
+        tool_call_id: toolCallId,
+        error: `Falha ao contatar n8n: ${winner.message}`,
+        requested_at: requestedAt,
+      });
+    }
+
+    console.log(
+      JSON.stringify({
+        event: winner.ok ? "n8n_dispatched_fast" : "n8n_error",
+        n8n_status: winner.status,
+        function_name: functionName,
+        job_id,
+        tool_call_id: toolCallId,
+        user: userId,
+        response_snippet: winner.text.slice(0, 500),
+      }),
+    );
+
+    if (!winner.ok) {
+      return json(502, {
+        ok: false,
+        dispatched: false,
+        action,
+        function_name: functionName,
+        job_id,
+        tool_call_id: toolCallId,
+        n8n_status: winner.status,
+        error: `n8n respondeu ${winner.status}`,
+        n8n_response: winner.text.slice(0, 500),
+        requested_at: requestedAt,
+      });
+    }
+
+    return json(202, {
+      ok: true,
+      dispatched: true,
+      mode: "sync",
+      action,
+      function_name: functionName,
+      job_id,
+      tool_call_id: toolCallId,
+      n8n_status: winner.status,
+      message: "Processamento enfileirado no n8n (resposta síncrona)",
+      requested_at: requestedAt,
+    });
+  }
+
+  // Caso 2: peek expirou — n8n ainda processando. Responde 202 e mantém o
+  // fetch vivo em background pra captar erros tardios (logs only).
+  console.log(
+    JSON.stringify({
+      event: "n8n_dispatched_async",
+      peek_ms: PEEK_MS,
+      function_name: functionName,
+      job_id,
+      tool_call_id: toolCallId,
+      user: userId,
+      note: "n8n ainda processando, fetch segue em background",
+    }),
+  );
+
+  // Continua acompanhando o fetch em background — só pra deixar log se
+  // estourar erro depois. Nenhum efeito na resposta ao caller.
+  // @ts-ignore: EdgeRuntime existe no runtime do Supabase Edge
+  EdgeRuntime.waitUntil(
+    fetchPromise.then((outcome) => {
+      clearTimeout(hardTimer);
+      if (outcome.kind === "exception") {
+        console.error(
+          JSON.stringify({
+            event: "n8n_late_exception",
+            error: outcome.message,
+            function_name: functionName,
+            job_id,
+            tool_call_id: toolCallId,
+          }),
+        );
+      } else if (!outcome.ok) {
+        console.error(
+          JSON.stringify({
+            event: "n8n_late_error",
+            n8n_status: outcome.status,
+            function_name: functionName,
+            job_id,
+            tool_call_id: toolCallId,
+            response_snippet: outcome.text.slice(0, 500),
+          }),
+        );
+      } else {
+        console.log(
+          JSON.stringify({
+            event: "n8n_completed_async",
+            n8n_status: outcome.status,
+            function_name: functionName,
+            job_id,
+            tool_call_id: toolCallId,
+          }),
+        );
+      }
+    }),
+  );
+
+  return json(202, {
+    ok: true,
+    dispatched: true,
+    mode: "async",
+    action,
+    function_name: functionName,
+    job_id,
+    tool_call_id: toolCallId,
+    message:
+      "Processamento iniciado no n8n. Acompanhe via audit_fiscal.jobs.status.",
+    requested_at: requestedAt,
+  });
 });

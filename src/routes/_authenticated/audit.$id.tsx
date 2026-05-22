@@ -27,7 +27,9 @@ interface Job {
   periodo_fim: string;
   status: string;
   qtd_xmls: number | null;
+  qtd_findings: number | null;
   created_at: string;
+  updated_at: string | null;
   created_by: string | null;
 }
 
@@ -39,6 +41,7 @@ function AuditDetailPage() {
   const [running, setRunning] = useState(false);
   const [spedCount, setSpedCount] = useState(0);
   const [xmlCount, setXmlCount] = useState(0);
+  const [activeView, setActiveView] = useState<"files" | "results">("results");
 
   const loadJob = useCallback(async () => {
     const { data, error } = await db()
@@ -185,6 +188,35 @@ function AuditDetailPage() {
         </CardContent>
       </Card>
 
+      {showResults && (
+        <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 p-1">
+          <button
+            type="button"
+            onClick={() => setActiveView("results")}
+            className={`flex-1 rounded-md px-4 py-2 text-sm font-medium transition ${
+              activeView === "results"
+                ? "bg-slate-800 text-slate-100"
+                : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-200"
+            }`}
+          >
+            Resultados da Auditoria
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView("files")}
+            className={`flex-1 rounded-md px-4 py-2 text-sm font-medium transition ${
+              activeView === "files"
+                ? "bg-slate-800 text-slate-100"
+                : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-200"
+            }`}
+          >
+            Arquivos e Reauditoria
+          </button>
+        </div>
+      )}
+
+      {(!showResults || activeView === "files") && (
+        <>
       <section className="space-y-3">
         <h2 className="text-lg font-semibold text-slate-100">Upload de Arquivos</h2>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -198,6 +230,7 @@ function AuditDetailPage() {
             maxFileSizeMB={50}
             multiple={false}
             replaceExisting
+            compactWhenFilled
             onChanged={setSpedCount}
             onFilesAccepted={async (files) => {
               const f = files[0];
@@ -227,12 +260,13 @@ function AuditDetailPage() {
             jobId={id}
             subfolder="xmls"
             title="XMLs"
-            description="NF-e/CT-e (até 1500 · 5MB cada)"
+            description="NF-e/CT-e (até 1000 · 5MB cada)"
             accept=".xml,text/xml,application/xml"
             acceptedExtensions={[".xml"]}
             maxFileSizeMB={5}
             multiple
-            maxFiles={1500}
+            maxFiles={1000}
+            allowDirectory
             onChanged={setXmlCount}
           />
           <Dropzone
@@ -244,6 +278,7 @@ function AuditDetailPage() {
             acceptedExtensions={[".xml"]}
             maxFileSizeMB={5}
             multiple
+            allowDirectory
           />
         </div>
       </section>
@@ -291,7 +326,15 @@ function AuditDetailPage() {
         </section>
       )}
 
-      {showResults && <AuditTabsView jobId={id} />}
+        </>
+      )}
+
+      {showResults && activeView === "results" && (
+        <AuditTabsView
+          jobId={id}
+          refreshKey={`${job.updated_at ?? ""}-${job.qtd_xmls ?? 0}-${job.qtd_findings ?? 0}`}
+        />
+      )}
     </div>
   );
 }

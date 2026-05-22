@@ -20,6 +20,6 @@ export const db = () => supabase.schema("audit_fiscal" as never);
 
 export const N8N_WEBHOOK_URL =
   import.meta.env.VITE_N8N_WEBHOOK_URL ??
-  "https://marcelomunhao.app.n8n.cloud/webhook/audit-fiscal-tools";
+  "https://webhook.vps.central-rnc.com.br/webhook/audit-fiscal-tools";
 
 export const STORAGE_BUCKET = "audit-fiscal";

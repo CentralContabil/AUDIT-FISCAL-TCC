@@ -10,10 +10,12 @@ import {
   Wallet,
   Mail,
   LineChart,
+  Sparkles,
 } from "lucide-react";
 
 export type GrupoId =
   | "visao_geral"
+  | "insights"
   | "apuracao_icms"
   | "cancelamentos"
   | "omissoes"
@@ -41,6 +43,14 @@ export const GRUPOS: GrupoDef[] = [
     icon: BarChart3,
     description: "Resumo consolidado, severidades e top divergências",
     color: "#a5b4fc",
+  },
+  {
+    id: "insights",
+    label: "Insights",
+    short: "Insights",
+    icon: Sparkles,
+    description: "Dados do banco que merecem análise — apuração, composição, top fornecedores, sazonalidade",
+    color: "#fcd34d",
   },
   {
     id: "apuracao_icms",

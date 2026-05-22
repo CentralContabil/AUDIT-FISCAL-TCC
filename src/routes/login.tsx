@@ -16,22 +16,71 @@ export const Route = createFileRoute("/login")({
   component: LoginPage,
 });
 
-const schema = z.object({
+type Mode = "login" | "signup" | "forgot";
+
+const loginSchema = z.object({
   email: z.string().email("Email inválido"),
   password: z.string().min(1, "Informe a senha"),
 });
 
-type FormValues = z.infer<typeof schema>;
+const signupSchema = z
+  .object({
+    nome: z.string().min(2, "Informe seu nome"),
+    email: z.string().email("Email inválido"),
+    password: z.string().min(8, "Mínimo 8 caracteres"),
+    confirmPassword: z.string(),
+  })
+  .refine((d) => d.password === d.confirmPassword, {
+    message: "Senhas não conferem",
+    path: ["confirmPassword"],
+  });
+
+const forgotSchema = z.object({
+  email: z.string().email("Email inválido"),
+});
+
+type LoginValues = z.infer<typeof loginSchema>;
+type SignupValues = z.infer<typeof signupSchema>;
+type ForgotValues = z.infer<typeof forgotSchema>;
 
 function LoginPage() {
+  const [mode, setMode] = useState<Mode>("login");
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
+      <Card className="w-full max-w-[400px] border-slate-800 bg-slate-900">
+        <CardHeader>
+          <CardTitle className="text-center text-xl text-slate-100">Audit Fiscal</CardTitle>
+          <p className="text-center text-sm text-slate-400">
+            {mode === "login" && "Acesse com suas credenciais"}
+            {mode === "signup" && "Crie sua conta para começar"}
+            {mode === "forgot" && "Recupere sua senha por email"}
+          </p>
+        </CardHeader>
+        <CardContent>
+          {mode === "login" && <LoginForm onSwitch={setMode} />}
+          {mode === "signup" && <SignupForm onSwitch={setMode} />}
+          {mode === "forgot" && <ForgotForm onSwitch={setMode} />}
+        </CardContent>
+      </Card>
+      <Link to="/" className="sr-only">home</Link>
+    </div>
+  );
+}
+
+// =============================================================
+// LOGIN
+// =============================================================
+
+function LoginForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
-  const form = useForm<FormValues>({
-    resolver: zodResolver(schema),
+  const form = useForm<LoginValues>({
+    resolver: zodResolver(loginSchema),
     defaultValues: { email: "", password: "" },
   });
 
-  const onSubmit = async (values: FormValues) => {
+  const onSubmit = async (values: LoginValues) => {
     setLoading(true);
     try {
       const { error } = await supabase.auth.signInWithPassword(values);
@@ -45,63 +94,183 @@ function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
-      <Card className="w-full max-w-[400px] border-slate-800 bg-slate-900">
-        <CardHeader>
-          <CardTitle className="text-center text-xl text-slate-100">
-            Audit Fiscal
-          </CardTitle>
-          <p className="text-center text-sm text-slate-400">
-            Acesse com suas credenciais
-          </p>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="email" className="text-slate-200">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                autoComplete="email"
-                {...form.register("email")}
-                className="bg-slate-950 border-slate-800 text-slate-100"
-              />
-              {form.formState.errors.email && (
-                <p className="text-xs text-red-400">{form.formState.errors.email.message}</p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password" className="text-slate-200">Senha</Label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                {...form.register("password")}
-                className="bg-slate-950 border-slate-800 text-slate-100"
-              />
-              {form.formState.errors.password && (
-                <p className="text-xs text-red-400">{form.formState.errors.password.message}</p>
-              )}
-            </div>
-            <Button
-              type="submit"
-              disabled={loading}
-              className="w-full bg-blue-600 hover:bg-blue-500"
-            >
-              {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Entrar
-            </Button>
-            <button
-              type="button"
-              onClick={() => toast.message("Contate o admin para redefinir sua senha.")}
-              className="block w-full text-center text-xs text-slate-400 hover:text-slate-200"
-            >
-              Esqueci minha senha
-            </button>
-          </form>
-        </CardContent>
-      </Card>
-      <Link to="/" className="sr-only">home</Link>
+    <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+      <Field label="Email" id="email" type="email" autoComplete="email"
+        register={form.register("email")} error={form.formState.errors.email?.message} />
+      <Field label="Senha" id="password" type="password" autoComplete="current-password"
+        register={form.register("password")} error={form.formState.errors.password?.message} />
+      <Button type="submit" disabled={loading} className="w-full bg-blue-600 hover:bg-blue-500">
+        {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+        Entrar
+      </Button>
+      <div className="flex flex-col items-center gap-2 pt-2">
+        <button
+          type="button"
+          onClick={() => onSwitch("forgot")}
+          className="text-xs text-slate-400 hover:text-slate-200"
+        >
+          Esqueci minha senha
+        </button>
+        <p className="text-xs text-slate-400">
+          Não tem conta?{" "}
+          <button
+            type="button"
+            onClick={() => onSwitch("signup")}
+            className="font-medium text-blue-400 hover:text-blue-300"
+          >
+            Cadastre-se
+          </button>
+        </p>
+      </div>
+    </form>
+  );
+}
+
+// =============================================================
+// SIGNUP
+// =============================================================
+
+function SignupForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
+  const navigate = useNavigate();
+  const [loading, setLoading] = useState(false);
+  const form = useForm<SignupValues>({
+    resolver: zodResolver(signupSchema),
+    defaultValues: { nome: "", email: "", password: "", confirmPassword: "" },
+  });
+
+  const onSubmit = async (values: SignupValues) => {
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: values.email,
+        password: values.password,
+        options: {
+          data: { nome: values.nome },
+        },
+      });
+      if (error) throw error;
+
+      // Se o projeto exigir confirmação por email, session vem null
+      if (!data.session) {
+        toast.success(
+          "Conta criada! Confira seu email para confirmar e fazer login.",
+          { duration: 6000 },
+        );
+        onSwitch("login");
+        return;
+      }
+      // Auto-login (projeto sem email confirmation)
+      toast.success(`Bem-vindo, ${values.nome.split(" ")[0]}!`);
+      navigate({ to: "/dashboard" });
+    } catch (e) {
+      toast.error(friendlyError(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+      <Field label="Nome completo" id="nome" autoComplete="name"
+        register={form.register("nome")} error={form.formState.errors.nome?.message} />
+      <Field label="Email" id="email" type="email" autoComplete="email"
+        register={form.register("email")} error={form.formState.errors.email?.message} />
+      <Field label="Senha (mín. 8 caracteres)" id="password" type="password" autoComplete="new-password"
+        register={form.register("password")} error={form.formState.errors.password?.message} />
+      <Field label="Confirmar senha" id="confirmPassword" type="password" autoComplete="new-password"
+        register={form.register("confirmPassword")} error={form.formState.errors.confirmPassword?.message} />
+      <Button type="submit" disabled={loading} className="w-full bg-blue-600 hover:bg-blue-500">
+        {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+        Criar conta
+      </Button>
+      <p className="text-center text-xs text-slate-400 pt-2">
+        Já tem conta?{" "}
+        <button
+          type="button"
+          onClick={() => onSwitch("login")}
+          className="font-medium text-blue-400 hover:text-blue-300"
+        >
+          Entrar
+        </button>
+      </p>
+    </form>
+  );
+}
+
+// =============================================================
+// FORGOT
+// =============================================================
+
+function ForgotForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
+  const [loading, setLoading] = useState(false);
+  const form = useForm<ForgotValues>({
+    resolver: zodResolver(forgotSchema),
+    defaultValues: { email: "" },
+  });
+
+  const onSubmit = async (values: ForgotValues) => {
+    setLoading(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
+        redirectTo: `${window.location.origin}/login`,
+      });
+      if (error) throw error;
+      toast.success("Email de recuperação enviado.");
+      onSwitch("login");
+    } catch (e) {
+      toast.error(friendlyError(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+      <Field label="Email" id="email" type="email" autoComplete="email"
+        register={form.register("email")} error={form.formState.errors.email?.message} />
+      <Button type="submit" disabled={loading} className="w-full bg-blue-600 hover:bg-blue-500">
+        {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+        Enviar link de recuperação
+      </Button>
+      <p className="text-center text-xs text-slate-400 pt-2">
+        Lembrou?{" "}
+        <button
+          type="button"
+          onClick={() => onSwitch("login")}
+          className="font-medium text-blue-400 hover:text-blue-300"
+        >
+          Voltar ao login
+        </button>
+      </p>
+    </form>
+  );
+}
+
+// =============================================================
+// FIELD COMPONENT
+// =============================================================
+
+interface FieldProps {
+  label: string;
+  id: string;
+  type?: string;
+  autoComplete?: string;
+  register: ReturnType<ReturnType<typeof useForm>["register"]>;
+  error?: string;
+}
+
+function Field({ label, id, type = "text", autoComplete, register, error }: FieldProps) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id} className="text-slate-200">{label}</Label>
+      <Input
+        id={id}
+        type={type}
+        autoComplete={autoComplete}
+        {...register}
+        className="bg-slate-950 border-slate-800 text-slate-100"
+      />
+      {error && <p className="text-xs text-red-400">{error}</p>}
     </div>
   );
 }

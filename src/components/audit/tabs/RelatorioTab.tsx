@@ -94,7 +94,7 @@ export function RelatorioTab({ jobId, resumo, findings }: Props) {
     return () => {
       cancel = true;
     };
-  }, [jobId]);
+  }, [jobId, resumo.updated_at, resumo.qtd_xmls, resumo.qtd_findings]);
 
   const sevAgg = useMemo(() => {
     const init: Record<Severidade, number> = { CRITICA: 0, ALTA: 0, MEDIA: 0, BAIXA: 0, INFO: 0 };

@@ -7,11 +7,13 @@ import {
   fetchJobResumo,
   type JobResumo,
 } from "@/lib/queries";
+import { supabase } from "@/lib/supabase";
 import type { Finding } from "@/types/audit-report";
 import { GRUPOS, grupoDoFinding, type GrupoId } from "@/lib/grupos";
 import { cn } from "@/lib/utils";
 
 import { VisaoGeralTab } from "./tabs/VisaoGeralTab";
+import { InsightsTab } from "./tabs/InsightsTab";
 import { ApuracaoIcmsTab } from "./tabs/ApuracaoIcmsTab";
 import { CancelamentosTab } from "./tabs/CancelamentosTab";
 import { OmissoesTab } from "./tabs/OmissoesTab";
@@ -24,9 +26,11 @@ import { RelatorioTab } from "./tabs/RelatorioTab";
 
 interface Props {
   jobId: string;
+  /** valor que muda quando o job é reauditado — força re-fetch do resumo/findings */
+  refreshKey?: string | number;
 }
 
-export function AuditTabsView({ jobId }: Props) {
+export function AuditTabsView({ jobId, refreshKey }: Props) {
   const [active, setActive] = useState<GrupoId>("visao_geral");
   const [resumo, setResumo] = useState<JobResumo | null>(null);
   const [findings, setFindings] = useState<Finding[] | null>(null);
@@ -34,10 +38,12 @@ export function AuditTabsView({ jobId }: Props) {
 
   useEffect(() => {
     let cancel = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     setResumo(null);
     setFindings(null);
     setError(null);
-    (async () => {
+
+    const fetchAll = async () => {
       try {
         const [r, f] = await Promise.all([
           fetchJobResumo(jobId),
@@ -50,11 +56,58 @@ export function AuditTabsView({ jobId }: Props) {
         if (cancel) return;
         setError(friendlyError(e));
       }
-    })();
+    };
+
+    // Fetch inicial imediato
+    void fetchAll();
+
+    // Refetch debounced: cada evento agenda nova busca 1.5s depois (cancela anterior).
+    // Quando paramos de receber eventos por 1.5s = inserts estabilizaram.
+    const scheduleRefetch = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        if (!cancel) void fetchAll();
+      }, 1500);
+    };
+
+    // Realtime: escuta INSERTs/UPDATEs em xml_docs e em jobs (status changes)
+    // só pra esse job_id específico.
+    const channel = supabase
+      .channel(`job-${jobId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "audit_fiscal",
+          table: "xml_docs",
+          filter: `job_id=eq.${jobId}`,
+        },
+        scheduleRefetch,
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "audit_fiscal",
+          table: "jobs",
+          filter: `id=eq.${jobId}`,
+        },
+        scheduleRefetch,
+      )
+      .subscribe();
+
+    // Fallback de segurança: refetch após 30s caso Realtime tenha falhado silenciosamente
+    const fallbackTimer = setTimeout(() => {
+      if (!cancel) void fetchAll();
+    }, 30000);
+
     return () => {
       cancel = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      clearTimeout(fallbackTimer);
+      void supabase.removeChannel(channel);
     };
-  }, [jobId]);
+  }, [jobId, refreshKey]);
 
   if (error) {
     return (
@@ -76,6 +129,7 @@ export function AuditTabsView({ jobId }: Props) {
   // Conta findings por grupo (para badges na sidebar)
   const counts: Record<GrupoId, number> = {
     visao_geral: findings.length,
+    insights: 0,
     apuracao_icms: 0,
     cancelamentos: 0,
     omissoes: 0,
@@ -143,6 +197,7 @@ export function AuditTabsView({ jobId }: Props) {
         {active === "visao_geral" && (
           <VisaoGeralTab resumo={resumo} findings={findings} onSelectGrupo={setActive} />
         )}
+        {active === "insights" && <InsightsTab jobId={jobId} />}
         {active === "apuracao_icms" && (
           <ApuracaoIcmsTab jobId={jobId} findings={findings} />
         )}

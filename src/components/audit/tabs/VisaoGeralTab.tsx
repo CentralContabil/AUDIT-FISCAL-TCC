@@ -72,7 +72,7 @@ export function VisaoGeralTab({ resumo, findings, onSelectGrupo }: Props) {
     return () => {
       cancel = true;
     };
-  }, [resumo.job_id]);
+  }, [resumo.job_id, resumo.updated_at, resumo.qtd_xmls, resumo.qtd_findings]);
 
   const sevAgg = useMemo(() => {
     const init = Object.fromEntries(
@@ -224,17 +224,20 @@ export function VisaoGeralTab({ resumo, findings, onSelectGrupo }: Props) {
                     borderRadius: 8,
                     fontSize: 12,
                   }}
+                  labelStyle={{ color: "#e2e8f0", fontWeight: 600 }}
+                  itemStyle={{ color: "#e2e8f0" }}
                   formatter={(v: number) => [fmtBRL(v), "Impacto"]}
-                  cursor={{ fill: "#1e293b80" }}
+                  cursor={{ fill: "transparent" }}
                 />
                 <Bar
                   dataKey="impacto"
                   radius={[6, 6, 0, 0]}
                   cursor="pointer"
                   onClick={(e: { id?: GrupoId }) => e?.id && onSelectGrupo(e.id)}
+                  activeBar={{ stroke: "#ffffff", strokeWidth: 2, fillOpacity: 1 }}
                 >
                   {grupoAgg.map((g) => (
-                    <Cell key={g.id} fill={g.color} />
+                    <Cell key={g.id} fill={g.color} fillOpacity={0.85} />
                   ))}
                 </Bar>
               </BarChart>
